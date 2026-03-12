@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>寶可夢圖鑑語音查詢系統</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        pokeRed: '#ef5350',
+                        pokeDark: '#2d3748'
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body class="bg-gray-100 min-h-screen flex items-center justify-center p-4 font-sans">
+
+    <div class="bg-white rounded-2xl shadow-xl overflow-hidden max-w-sm w-full border-4 border-pokeRed">
+        
+        <div class="bg-pokeRed p-4 flex justify-between items-center">
+            <div class="flex gap-2">
+                <div class="w-4 h-4 rounded-full bg-blue-400 border-2 border-white shadow-inner"></div>
+                <div class="w-3 h-3 rounded-full bg-red-400"></div>
+                <div class="w-3 h-3 rounded-full bg-yellow-400"></div>
+                <div class="w-3 h-3 rounded-full bg-green-400"></div>
+            </div>
+            <h1 class="text-white font-bold tracking-wider">VOICE POKÉDEX</h1>
+        </div>
+
+        <div class="p-6">
+            <div class="flex gap-2 mb-4">
+                <input 
+                    type="text" 
+                    id="searchInput" 
+                    placeholder="輸入英文名稱或 ID (例: pikachu, 1)" 
+                    class="w-full px-4 py-2 border-2 border-gray-200 rounded-lg focus:outline-none focus:border-pokeRed transition-colors"
+                    onkeypress="if(event.key === 'Enter') searchPokemon()"
+                >
+                <button 
+                    onclick="searchPokemon()" 
+                    class="bg-pokeRed hover:bg-red-600 text-white px-4 py-2 rounded-lg font-bold transition-colors shadow-md active:scale-95"
+                >
+                    搜尋
+                </button>
+            </div>
+
+            <p id="statusMessage" class="text-center text-gray-500 font-medium h-6"></p>
+
+            <div id="pokemonResult" class="hidden mt-2">
+                
+                <div class="bg-gray-100 rounded-xl p-4 flex justify-center mb-4 border-2 border-gray-200 shadow-inner relative">
+                    <span id="pokeId" class="absolute top-2 left-3 text-gray-400 font-bold text-lg"></span>
+                    
+                    <button 
+                        onclick="playTTS()" 
+                        class="absolute top-2 right-2 bg-blue-100 hover:bg-blue-200 text-blue-600 p-2 rounded-full transition-colors shadow-sm"
+                        title="朗讀圖鑑"
+                    >
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+                        </svg>
+                    </button>
+
+                    <img id="pokeImage" src="" alt="Pokemon" class="w-40 h-40 object-contain drop-shadow-xl transition-transform hover:scale-110">
+                </div>
+
+                <div class="text-center mb-4">
+                    <h2 id="pokeName" class="text-3xl font-black text-gray-800 mb-2"></h2>
+                    <div id="pokeTypes" class="flex justify-center gap-2 mb-3"></div>
+                    <p id="pokeDesc" class="text-sm text-gray-600 bg-gray-50 p-3 rounded-lg border border-gray-100 text-left leading-relaxed"></p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 儲存當前要朗讀的完整文案
+        let currentSpeechText = "";
+
+        async function searchPokemon() {
+            const input = document.getElementById('searchInput').value.trim().toLowerCase();
+            const resultDiv = document.getElementById('pokemonResult');
+            const statusMessage = document.getElementById('statusMessage');
+
+            if (!input) return;
+
+            // 搜尋前先停止正在播放的語音
+            window.speechSynthesis.cancel();
+
+            resultDiv.classList.add('hidden');
+            statusMessage.textContent = '連線至寶可夢資料庫... 📡';
+            statusMessage.className = 'text-center text-blue-500 font-medium h-6';
+
+            try {
+                // 1. 獲取基本資料 (圖片、屬性)
+                const pokeRes = await fetch(`https://pokeapi.co/api/v2/pokemon/${input}`);
+                if (!pokeRes.ok) throw new Error('找不到這隻寶可夢！');
+                const data = await pokeRes.json();
+
+                // 2. 獲取圖鑑詳細資料 (為了拿中文名字和中文描述)
+                const speciesRes = await fetch(data.species.url);
+                const speciesData = await speciesRes.json();
+
+                // 尋找繁體中文 (zh-Hant) 名稱，找不到則用預設英文
+                const zhNameObj = speciesData.names.find(n => n.language.name === 'zh-Hant');
+                const displayName = zhNameObj ? zhNameObj.name : data.name.toUpperCase();
+
+                // 尋找繁體中文 (zh-Hant) 圖鑑說明
+                const zhFlavorObj = speciesData.flavor_text_entries.find(f => f.language.name === 'zh-Hant');
+                // API 回傳的文字常帶有換行符號(\n, \f)，需要用正則表達式清除
+                const displayDesc = zhFlavorObj 
+                    ? zhFlavorObj.flavor_text.replace(/[\n\f\r]/g, '') 
+                    : '暫無中文圖鑑說明。';
+
+                // --- 更新 UI ---
+                const imageUrl = data.sprites.other['official-artwork'].front_default || data.sprites.front_default;
+                document.getElementById('pokeImage').src = imageUrl;
+                document.getElementById('pokeName').textContent = displayName;
+                document.getElementById('pokeId').textContent = `#${String(data.id).padStart(3, '0')}`;
+                document.getElementById('pokeDesc').textContent = displayDesc;
+
+                const typesContainer = document.getElementById('pokeTypes');
+                typesContainer.innerHTML = data.types.map(t => {
+                    return `<span class="px-3 py-1 bg-gray-700 text-white rounded-full text-xs font-bold uppercase tracking-wide">${t.type.name}</span>`;
+                }).join('');
+
+                statusMessage.textContent = '';
+                resultDiv.classList.remove('hidden');
+
+                // --- 組合準備要朗讀的文案 ---
+                currentSpeechText = `${displayName}。${displayDesc}`;
+                
+                // 自動播放語音 (你可以選擇註解掉這一行，改成純手動點擊按鈕播放)
+                playTTS();
+
+            } catch (error) {
+                statusMessage.textContent = error.message;
+                statusMessage.className = 'text-center text-red-500 font-bold h-6';
+            }
+        }
+
+        // TTS 語音朗讀功能
+        function playTTS() {
+            if (!currentSpeechText) return;
+
+            // 檢查瀏覽器是否支援
+            if ('speechSynthesis' in window) {
+                // 先取消目前可能正在播放的聲音
+                window.speechSynthesis.cancel();
+
+                // 建立語音實例
+                const utterance = new SpeechSynthesisUtterance(currentSpeechText);
+                
+                // 設定語言為台灣中文
+                utterance.lang = 'zh-TW'; 
+                // 語速 (0.1 ~ 10)，0.9 聽起來解說感比較自然
+                utterance.rate = 0.9; 
+                // 音調 (0 ~ 2)
+                utterance.pitch = 1.0; 
+
+                // 開始朗讀
+                window.speechSynthesis.speak(utterance);
+            } else {
+                alert("您的瀏覽器不支援語音朗讀功能 😢");
+            }
+        }
+    </script>
+</body>
+</html>
